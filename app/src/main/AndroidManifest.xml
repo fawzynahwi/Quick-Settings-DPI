@@ -15,6 +15,10 @@
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
 
         <activity
+            android:name=".PreferencesActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".SettingsActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
             android:exported="true">

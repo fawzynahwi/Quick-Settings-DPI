@@ -1,25 +1,98 @@
 package com.example.qsdpi
 
+import android.app.Activity
 import android.content.Context
+import android.content.SharedPreferences
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsetsController
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
 
 internal fun Context.dp(v: Float): Float = v * resources.displayMetrics.density
 internal fun View.dp(v: Float): Float = context.dp(v)
 
+/**
+ * Two colours only: the foreground (white on AMOLED black, black on white) and one accent.
+ * Call [sync] once before building any view; every view reads these at construction time.
+ */
 internal object Ui {
-    val BG = 0xFF090A16.toInt()
-    val CYAN = 0xFF22D3EE.toInt()
-    val INDIGO = 0xFF6366F1.toInt()
-    val VIOLET = 0xFFA855F7.toInt()
-    val PINK = 0xFFF472B6.toInt()
-    val GREEN = 0xFF34D399.toInt()
-    val RED = 0xFFF87171.toInt()
-    val GRAY = 0xFF8A8FA3.toInt()
+    const val DEFAULT_ACCENT = 0xFF3B82F6.toInt()
 
-    /** cyan -> indigo -> violet -> pink */
-    val RAMP = intArrayOf(CYAN, INDIGO, VIOLET, PINK)
+    /** Preset swatches shown in the settings page. 0 = system (Material You) accent. */
+    val PRESETS = intArrayOf(
+        0,
+        0xFF3B82F6.toInt(), 0xFF06B6D4.toInt(), 0xFF22C55E.toInt(), 0xFFF59E0B.toInt(),
+        0xFFF97316.toInt(), 0xFFEF4444.toInt(), 0xFFEC4899.toInt(), 0xFF8B5CF6.toInt(),
+    )
+
+    var dark = true
+        private set
+    var accent = DEFAULT_ACCENT
+        private set
+
+    /** Changes whenever theme or accent changes; activities compare it to know when to recreate. */
+    val signature: Int get() = accent * 31 + if (dark) 1 else 0
+
+    val BG: Int get() = if (dark) Color.BLACK else Color.WHITE
+    val FG: Int get() = if (dark) Color.WHITE else Color.BLACK
+    val GRAY: Int get() = if (dark) 0xFF8E8E93.toInt() else 0xFF8A8A8E.toInt()
+
+    /** Readable content colour on top of a filled [color]. */
+    fun onColor(color: Int): Int {
+        val lum = (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255.0
+        return if (lum > 0.6) Color.BLACK else Color.WHITE
+    }
+
+    /**
+     * Reads theme + accent from [prefs]. Returns true if either changed since the last call,
+     * so a resumed activity knows to recreate itself.
+     */
+    fun sync(ctx: Context, prefs: SharedPreferences): Boolean {
+        val night = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val newDark = when (prefs.getString(Prefs.KEY_THEME, Prefs.THEME_SYSTEM)) {
+            Prefs.THEME_LIGHT -> false
+            Prefs.THEME_DARK -> true
+            else -> night
+        }
+        val stored = prefs.getInt(Prefs.KEY_ACCENT, DEFAULT_ACCENT)
+        val newAccent = if (stored == 0) systemAccent(ctx) else stored
+        val changed = newDark != dark || newAccent != accent
+        dark = newDark
+        accent = newAccent
+        return changed
+    }
+
+    private fun systemAccent(ctx: Context): Int = try {
+        ctx.getColor(android.R.color.system_accent1_500)
+    } catch (e: Exception) {
+        DEFAULT_ACCENT
+    }
+
+    /** Resolves a stored accent value (0 = system) to a real colour for display. */
+    fun resolve(ctx: Context, stored: Int): Int = if (stored == 0) systemAccent(ctx) else stored
+
+    /** Window background + status/navigation bar icon contrast. Call after setContentView. */
+    fun styleWindow(a: Activity) {
+        a.window.setBackgroundDrawable(ColorDrawable(BG))
+        val light = if (dark) 0 else
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        a.window.insetsController?.setSystemBarsAppearance(
+            light,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+        )
+    }
 
     fun alpha(color: Int, a: Int): Int = (color and 0x00FFFFFF) or (a.coerceIn(0, 255) shl 24)
 
@@ -33,21 +106,47 @@ internal object Ui {
         )
     }
 
-    fun ramp(t: Float): Int {
-        val s = t.coerceIn(0f, 1f) * (RAMP.size - 1)
-        val i = s.toInt().coerceAtMost(RAMP.size - 2)
-        return lerp(RAMP[i], RAMP[i + 1], s - i)
-    }
-
-    /** Frosted-glass card background. */
+    /** Subtle card: faint foreground tint with a hairline border. */
     fun glass(ctx: Context, radiusDp: Float, strong: Boolean = false): GradientDrawable {
         val density = ctx.resources.displayMetrics.density
-        return GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(alpha(Color.WHITE, if (strong) 0x34 else 0x24), alpha(Color.WHITE, 0x0C)),
-        ).apply {
+        return GradientDrawable().apply {
             cornerRadius = radiusDp * density
-            setStroke(maxOf(1, density.toInt()), alpha(Color.WHITE, 0x30))
+            setColor(alpha(FG, if (strong) 0x1C else 0x12))
+            setStroke(maxOf(1, density.toInt()), alpha(FG, 0x26))
+        }
+    }
+
+    fun text(ctx: Context, s: String, sp: Float, color: Int = FG, weight: Int = 400): TextView =
+        TextView(ctx).apply {
+            text = s
+            textSize = sp
+            setTextColor(color)
+            typeface = Typeface.create(Typeface.DEFAULT, weight, false)
+        }
+
+    fun switch(ctx: Context): Switch = Switch(ctx).apply {
+        val checked = intArrayOf(android.R.attr.state_checked)
+        thumbTintList = ColorStateList(
+            arrayOf(checked, intArrayOf()),
+            intArrayOf(onColor(accent), if (dark) alpha(Color.WHITE, 0xC0) else Color.WHITE),
+        )
+        trackTintList = ColorStateList(
+            arrayOf(checked, intArrayOf()),
+            intArrayOf(accent, alpha(FG, 0x40)),
+        )
+    }
+
+    fun settingRow(ctx: Context, title: String, desc: TextView, sw: Switch): LinearLayout {
+        val labels = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text(ctx, title, 16f, FG, 600))
+            addView(desc)
+        }
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(sw)
         }
     }
 }
