@@ -2,7 +2,6 @@ package com.example.qsdpi
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -11,7 +10,6 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Bundle
@@ -73,75 +71,6 @@ internal abstract class LoopView(
     }
 }
 
-/** Slowly drifting colour blobs + twinkling stars on a dark background. */
-internal class AuroraView(context: Context) : LoopView(context, 45_000L) {
-
-    private class Blob(
-        val color: Int,
-        val size: Float,
-        val x: Float,
-        val y: Float,
-        val ax: Float,
-        val ay: Float,
-        val fx: Int,
-        val fy: Int,
-        val ph: Float,
-    ) {
-        var shader: Shader? = null
-        var radius = 0f
-    }
-
-    private val blobs = listOf(
-        Blob(Ui.INDIGO, 0.85f, 0.15f, 0.12f, 0.22f, 0.06f, 1, 2, 0.0f),
-        Blob(Ui.CYAN, 0.65f, 0.95f, 0.40f, 0.18f, 0.10f, 2, 1, 1.7f),
-        Blob(Ui.VIOLET, 0.80f, 0.10f, 0.78f, 0.25f, 0.07f, 1, 1, 3.1f),
-        Blob(Ui.PINK, 0.55f, 0.90f, 0.92f, 0.15f, 0.05f, 3, 2, 4.4f),
-    )
-
-    private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { blendMode = BlendMode.SCREEN }
-    private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-
-    private val rnd = kotlin.random.Random(7)
-    private val starCount = 36
-    private val starX = FloatArray(starCount) { rnd.nextFloat() }
-    private val starY = FloatArray(starCount) { rnd.nextFloat() }
-    private val starR = FloatArray(starCount) { 0.6f + rnd.nextFloat() * 1.4f }
-    private val starPh = FloatArray(starCount) { rnd.nextFloat() * 6.28f }
-    private val starSp = IntArray(starCount) { 1 + rnd.nextInt(3) }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        val base = max(w, h) * 0.5f
-        for (b in blobs) {
-            val r = base * b.size
-            b.radius = r
-            b.shader = RadialGradient(
-                0f, 0f, r,
-                intArrayOf(Ui.alpha(b.color, 0x73), Ui.alpha(b.color, 0)),
-                null,
-                Shader.TileMode.CLAMP,
-            )
-        }
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(Ui.BG)
-        for (b in blobs) {
-            val x = width * (b.x + b.ax * sin(TAU * phase * b.fx + b.ph))
-            val y = height * (b.y + b.ay * cos(TAU * phase * b.fy + b.ph))
-            blobPaint.shader = b.shader
-            canvas.save()
-            canvas.translate(x, y)
-            canvas.drawCircle(0f, 0f, b.radius, blobPaint)
-            canvas.restore()
-        }
-        for (i in 0 until starCount) {
-            val y = (((starY[i] - phase * starSp[i]) % 1f) + 1f) % 1f
-            starPaint.alpha = (30 + 110 * (0.5f + 0.5f * sin(TAU * phase * 8f + starPh[i]))).toInt()
-            canvas.drawCircle(width * starX[i], height * y, dp(starR[i]), starPaint)
-        }
-    }
-}
-
 /** The big gauge: ring + ticks + animated number in the middle. */
 internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
 
@@ -186,7 +115,7 @@ internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
         strokeWidth = width
     }
 
-    private val trackPaint = stroke().apply { color = Ui.alpha(Color.WHITE, 0x22) }
+    private val trackPaint = stroke().apply { color = Ui.alpha(Ui.FG, 0x1F) }
     private val arcPaint = stroke()
     private val grayArcPaint = stroke().apply { color = Ui.GRAY }
     private val tickPaint = stroke()
@@ -209,14 +138,13 @@ internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
     }
     private val rangePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        color = Ui.alpha(Color.WHITE, 0x70)
+        color = Ui.alpha(Ui.FG, 0x70)
     }
 
     private val arcRect = RectF()
     private var cx = 0f
     private var cy = 0f
     private var radius = 0f
-    private var tickColors = IntArray(TICKS + 1)
 
     private val tickCos = FloatArray(TICKS + 1) { cos((135.0 + 270.0 * it / TICKS) * PI / 180.0).toFloat() }
     private val tickSin = FloatArray(TICKS + 1) { sin((135.0 + 270.0 * it / TICKS) * PI / 180.0).toFloat() }
@@ -268,12 +196,8 @@ internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
         trackPaint.strokeWidth = sw
         arcPaint.strokeWidth = sw
         grayArcPaint.strokeWidth = sw
-        arcPaint.shader = SweepGradient(
-            cx, cy,
-            intArrayOf(Ui.CYAN, Ui.INDIGO, Ui.VIOLET, Ui.PINK, Ui.PINK),
-            floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
-        )
-        arcPaint.setShadowLayer(radius * 0.08f, 0f, 0f, Ui.alpha(Ui.VIOLET, 0xB0))
+        arcPaint.color = Ui.accent
+        arcPaint.setShadowLayer(radius * 0.08f, 0f, 0f, Ui.alpha(Ui.accent, if (Ui.dark) 0xB0 else 0x70))
 
         tickPaint.strokeWidth = dp(1.6f)
         dashPaint.strokeWidth = dp(2.4f)
@@ -283,22 +207,16 @@ internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
 
         glowPaint.shader = RadialGradient(
             0f, 0f, radius * 0.95f,
-            intArrayOf(Ui.alpha(Ui.VIOLET, 0x66), Ui.alpha(Ui.INDIGO, 0x22), Ui.alpha(Ui.INDIGO, 0)),
+            intArrayOf(Ui.alpha(Ui.accent, if (Ui.dark) 0x55 else 0x30), Ui.alpha(Ui.accent, 0x16), Ui.alpha(Ui.accent, 0)),
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP,
         )
 
         numPaint.textSize = radius * 0.56f
-        numPaint.shader = LinearGradient(
-            0f, cy - radius * 0.40f, 0f, cy + radius * 0.20f,
-            Color.WHITE, Ui.lerp(Color.WHITE, Ui.CYAN, 0.55f),
-            Shader.TileMode.CLAMP,
-        )
+        numPaint.color = Ui.FG
         labelPaint.textSize = radius * 0.095f
         subPaint.textSize = radius * 0.088f
         rangePaint.textSize = radius * 0.075f
-
-        tickColors = IntArray(TICKS + 1) { Ui.ramp(it / TICKS.toFloat()) }
     }
 
     override fun onDraw(c: Canvas) {
@@ -314,12 +232,12 @@ internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
         c.restore()
 
         // slowly rotating dotted rings
-        dashPaint.color = Ui.alpha(Color.WHITE, (60 + 40 * e).toInt())
+        dashPaint.color = Ui.alpha(Ui.FG, (60 + 40 * e).toInt())
         c.save()
         c.rotate(phase * 360f, cx, cy)
         c.drawCircle(cx, cy, radius * 0.965f, dashPaint)
         c.restore()
-        dash2Paint.color = Ui.alpha(Color.WHITE, 0x2A)
+        dash2Paint.color = Ui.alpha(Ui.FG, 0x2A)
         c.save()
         c.rotate(-phase * 720f, cx, cy)
         c.drawCircle(cx, cy, radius * 0.56f, dash2Paint)
@@ -332,7 +250,7 @@ internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
             val r2 = radius * 0.69f
             val lit = i.toFloat() / TICKS <= frac + 0.0001f
             tickPaint.color =
-                if (lit) Ui.lerp(Ui.GRAY, tickColors[i], e) else Ui.alpha(Color.WHITE, 0x30)
+                if (lit) Ui.lerp(Ui.GRAY, Ui.accent, e) else Ui.alpha(Ui.FG, 0x30)
             c.drawLine(
                 cx + r1 * tickCos[i], cy + r1 * tickSin[i],
                 cx + r2 * tickCos[i], cy + r2 * tickSin[i],
@@ -360,10 +278,13 @@ internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
         val arcR = arcRect.width() / 2f
         val kx = cx + arcR * cos(ang).toFloat()
         val ky = cy + arcR * sin(ang).toFloat()
-        val knobColor = Ui.lerp(Ui.GRAY, Ui.ramp(frac), e)
-        knobPaint.color = Color.WHITE
-        knobPaint.setShadowLayer(radius * 0.07f, 0f, 0f, Ui.alpha(knobColor, 0xE0))
+        val knobColor = Ui.lerp(Ui.GRAY, Ui.accent, e)
+        knobPaint.color = knobColor
+        knobPaint.setShadowLayer(radius * 0.07f, 0f, 0f, Ui.alpha(knobColor, if (Ui.dark) 0xE0 else 0x90))
         c.drawCircle(kx, ky, radius * 0.062f, knobPaint)
+        knobPaint.clearShadowLayer()
+        knobPaint.color = Ui.BG
+        c.drawCircle(kx, ky, radius * 0.026f, knobPaint)
 
         // min / max labels under the open end of the gauge
         val ex = arcR * 0.7071f
@@ -377,10 +298,10 @@ internal class DpiDial(context: Context) : LoopView(context, 24_000L) {
         c.drawText(shown.roundToInt().toString(), cx, cy + radius * 0.16f, numPaint)
         c.restore()
 
-        labelPaint.color = Ui.alpha(Color.WHITE, 0x96)
+        labelPaint.color = Ui.alpha(Ui.FG, 0x96)
         c.drawText("DPI", cx, cy + radius * 0.37f, labelPaint)
 
-        subPaint.color = Ui.alpha(Ui.lerp(Ui.GRAY, Ui.CYAN, e), 0xE6)
+        subPaint.color = Ui.alpha(Ui.lerp(Ui.GRAY, Ui.accent, e), 0xE6)
         c.drawText(subtitle, cx, cy + radius * 0.54f, subPaint)
     }
 
@@ -431,23 +352,23 @@ internal class GlowSlider(context: Context) : View(context) {
         }
     }
 
-    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.alpha(Color.WHITE, 0x26) }
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.alpha(Ui.FG, 0x26) }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val grayFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.GRAY }
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Ui.alpha(Color.WHITE, 0xB0)
+        color = Ui.alpha(Ui.FG, 0xB0)
         strokeWidth = dp(2f)
         strokeCap = Paint.Cap.ROUND
     }
     private val markerText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Ui.alpha(Color.WHITE, 0x90)
+        color = Ui.alpha(Ui.FG, 0x90)
         textAlign = Paint.Align.CENTER
         textSize = dp(10.5f)
     }
     private val rangeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Ui.alpha(Color.WHITE, 0x70)
+        color = Ui.alpha(Ui.FG, 0x70)
         textSize = dp(11f)
     }
 
@@ -500,7 +421,7 @@ internal class GlowSlider(context: Context) : View(context) {
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        fillPaint.shader = LinearGradient(padX, 0f, w - padX, 0f, Ui.RAMP, null, Shader.TileMode.CLAMP)
+        fillPaint.color = Ui.accent
     }
 
     override fun onDraw(c: Canvas) {
@@ -536,12 +457,13 @@ internal class GlowSlider(context: Context) : View(context) {
         c.drawText("$maxValue", r, cy + dp(32f), rangeText)
 
         val rad = dp(12f) * (1f + 0.28f * press)
-        val col = Ui.lerp(Ui.GRAY, Ui.ramp(frac), on)
-        thumbPaint.color = Color.WHITE
-        thumbPaint.setShadowLayer(dp(10f) + dp(6f) * press, 0f, 0f, Ui.alpha(col, 0xE6))
+        val col = Ui.lerp(Ui.GRAY, Ui.accent, on)
+        thumbPaint.color = col
+        thumbPaint.setShadowLayer(dp(10f) + dp(6f) * press, 0f, 0f, Ui.alpha(col, if (Ui.dark) 0xE6 else 0x90))
         c.drawCircle(tx, cy, rad, thumbPaint)
-        innerPaint.color = col
-        c.drawCircle(tx, cy, rad * 0.45f, innerPaint)
+        thumbPaint.clearShadowLayer()
+        innerPaint.color = Ui.BG
+        c.drawCircle(tx, cy, rad * 0.42f, innerPaint)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -590,12 +512,13 @@ internal class OrbButton(
     private val filled: Boolean,
     private val sizeDp: Float,
     private val orbDp: Float,
+    iconTint: Int = Color.WHITE,
     breathing: Boolean = false,
 ) : LoopView(context, 3_200L, breathing) {
 
     var onStep: (() -> Unit)? = null
 
-    private val icon: Drawable = context.getDrawable(iconRes)!!.mutate().apply { setTint(Color.WHITE) }
+    private val icon: Drawable = context.getDrawable(iconRes)!!.mutate().apply { setTint(iconTint) }
 
     private var iconRot = 0f
     private var burstT = 1f
@@ -620,7 +543,7 @@ internal class OrbButton(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.alpha(Color.BLACK, 0x40) }
+    private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.alpha(Color.BLACK, 0x30) }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     private var bodyShader: Shader? = null
@@ -702,7 +625,7 @@ internal class OrbButton(
         val pulse = 0.5f + 0.5f * sin(TAU * phase)
 
         if (burstT < 1f) {
-            ringPaint.color = Ui.alpha(Color.WHITE, ((1f - burstT) * 200).toInt())
+            ringPaint.color = Ui.alpha(Ui.FG, ((1f - burstT) * 200).toInt())
             ringPaint.strokeWidth = dp(3f) * (1f - burstT) + dp(1f)
             c.drawCircle(cx, cy, r * (1f + 0.55f * burstT), ringPaint)
         }
@@ -710,12 +633,12 @@ internal class OrbButton(
         val glow = dp(18f) * (0.8f + 0.4f * pulse)
         if (filled) {
             fillPaint.shader = bodyShader
-            fillPaint.setShadowLayer(glow, 0f, dp(3f), Ui.alpha(colorB, 0xA8))
+            fillPaint.setShadowLayer(glow, 0f, dp(3f), Ui.alpha(colorB, if (Ui.dark) 0xA8 else 0x70))
             c.drawCircle(cx, cy, r, fillPaint)
         } else {
             fillPaint.shader = null
-            fillPaint.color = Ui.alpha(Color.WHITE, 0x26)
-            fillPaint.setShadowLayer(glow * 0.6f, 0f, dp(2f), Ui.alpha(colorB, 0x70))
+            fillPaint.color = Ui.alpha(Ui.FG, 0x26)
+            fillPaint.setShadowLayer(glow * 0.6f, 0f, dp(2f), Ui.alpha(colorB, if (Ui.dark) 0x70 else 0x40))
             c.drawCircle(cx, cy, r, fillPaint)
             c.drawCircle(cx, cy, r - dp(1f), strokePaint)
         }

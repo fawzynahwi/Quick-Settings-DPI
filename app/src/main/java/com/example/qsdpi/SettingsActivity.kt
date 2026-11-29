@@ -2,30 +2,23 @@ package com.example.qsdpi
 
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
-import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Shader
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
-import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -35,13 +28,12 @@ class SettingsActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private var moduleActive = true
     private var enabled = false
+    private var themeSig = 0
 
     private lateinit var dial: DpiDial
     private lateinit var slider: GlowSlider
-    private lateinit var enableSwitch: Switch
+    private lateinit var enableSwitch: android.widget.Switch
     private lateinit var enableDesc: TextView
-    private lateinit var targetInput: EditText
-    private lateinit var debugSwitch: Switch
     private lateinit var saveOrb: OrbButton
     private lateinit var restartOrb: OrbButton
     private lateinit var pill: TextView
@@ -59,61 +51,25 @@ class SettingsActivity : Activity() {
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }
 
-    @SuppressLint("WorldReadableFiles")
-    @Suppress("DEPRECATION")
-    private fun openPrefs(): SharedPreferences = try {
-        getSharedPreferences(Prefs.FILE, Context.MODE_WORLD_READABLE)
-    } catch (e: SecurityException) {
-        moduleActive = false
-        getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE)
-    }
-
     // ---------------------------------------------------------------- helpers
 
     private fun glass(radiusDp: Float, strong: Boolean = false) = Ui.glass(this, radiusDp, strong)
 
     private fun gap(topDp: Float) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(topDp).toInt() }
 
-    private fun text(s: String, sp: Float, color: Int = Color.WHITE, weight: Int = 400): TextView =
-        TextView(this).apply {
-            text = s
-            textSize = sp
-            setTextColor(color)
-            typeface = Typeface.create(Typeface.DEFAULT, weight, false)
-        }
-
-    private fun styledSwitch(): Switch = Switch(this).apply {
-        val checkedState = intArrayOf(android.R.attr.state_checked)
-        thumbTintList = ColorStateList(
-            arrayOf(checkedState, intArrayOf()),
-            intArrayOf(Color.WHITE, Ui.alpha(Color.WHITE, 0xC0)),
-        )
-        trackTintList = ColorStateList(
-            arrayOf(checkedState, intArrayOf()),
-            intArrayOf(Ui.VIOLET, Ui.alpha(Color.WHITE, 0x40)),
-        )
-    }
-
-    private fun settingRow(title: String, desc: TextView, sw: Switch): LinearLayout {
-        val labels = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(text(title, 16f, Color.WHITE, 600))
-            addView(desc)
-        }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(labels, LinearLayout.LayoutParams(0, WRAP, 1f))
-            addView(sw)
-        }
-    }
+    private fun text(s: String, sp: Float, color: Int = Ui.FG, weight: Int = 400): TextView =
+        Ui.text(this, s, sp, color, weight)
 
     // ---------------------------------------------------------------- UI
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setDecorFitsSystemWindows(false)
-        prefs = openPrefs()
+        val (p, active) = Prefs.open(this)
+        prefs = p
+        moduleActive = active
+        Ui.sync(this, prefs)
+        themeSig = Ui.signature
 
         val saved = prefs.getInt(Prefs.KEY_DPI, 0)
         val last = prefs.getInt(Prefs.KEY_LAST_DPI, 0)
@@ -126,7 +82,7 @@ class SettingsActivity : Activity() {
         val start = raw.coerceIn(Prefs.UI_MIN, Prefs.UI_MAX)
 
         val root = FrameLayout(this)
-        root.addView(AuroraView(this), FrameLayout.LayoutParams(MATCH, MATCH))
+        root.setBackgroundColor(Ui.BG)
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -154,7 +110,7 @@ class SettingsActivity : Activity() {
         content.addView(dial, gap(10f))
 
         // system DPI chip
-        val chip = text("System DPI $systemDpi  ·  tap to match", 12f, Ui.alpha(Color.WHITE, 0xC8), 500).apply {
+        val chip = text("System DPI $systemDpi  ·  tap to match", 12f, Ui.alpha(Ui.FG, 0xC8), 500).apply {
             background = glass(18f)
             setPadding(dp(14f).toInt(), dp(8f).toInt(), dp(14f).toInt(), dp(8f).toInt())
             isClickable = true
@@ -174,15 +130,15 @@ class SettingsActivity : Activity() {
 
         // slider card:  [-] ---o--- [+]
         val minus = OrbButton(
-            this, R.drawable.ic_minus, Ui.INDIGO, Ui.VIOLET,
-            filled = false, sizeDp = 60f, orbDp = 42f,
+            this, R.drawable.ic_minus, Ui.accent, Ui.accent,
+            filled = false, sizeDp = 60f, orbDp = 42f, iconTint = Ui.FG,
         ).apply {
             contentDescription = "Decrease DPI"
             onStep = { slider.step(-1) }
         }
         val plus = OrbButton(
-            this, R.drawable.ic_plus, Ui.VIOLET, Ui.PINK,
-            filled = false, sizeDp = 60f, orbDp = 42f,
+            this, R.drawable.ic_plus, Ui.accent, Ui.accent,
+            filled = false, sizeDp = 60f, orbDp = 42f, iconTint = Ui.FG,
         ).apply {
             contentDescription = "Increase DPI"
             onStep = { slider.step(1) }
@@ -207,8 +163,8 @@ class SettingsActivity : Activity() {
         content.addView(sliderCard, gap(14f))
 
         // enable switch card
-        enableDesc = text("", 12f, Ui.alpha(Color.WHITE, 0x99))
-        enableSwitch = styledSwitch().apply { isChecked = enabled }
+        enableDesc = text("", 12f, Ui.alpha(Ui.FG, 0x99))
+        enableSwitch = Ui.switch(this).apply { isChecked = enabled }
         enableSwitch.setOnCheckedChangeListener { _, checked ->
             enabled = checked
             dial.setActive(checked)
@@ -220,11 +176,9 @@ class SettingsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = glass(24f)
             setPadding(dp(18f).toInt(), dp(14f).toInt(), dp(18f).toInt(), dp(14f).toInt())
-            addView(settingRow("Override active", enableDesc, enableSwitch))
+            addView(Ui.settingRow(this@SettingsActivity, "Override active", enableDesc, enableSwitch))
         }
         content.addView(enableCard, gap(14f))
-
-        content.addView(buildAdvanced(content), gap(14f))
 
         refreshEnableText()
         updateSubtitle()
@@ -239,16 +193,16 @@ class SettingsActivity : Activity() {
         root.addView(fade, FrameLayout.LayoutParams(MATCH, dp(190f).toInt(), Gravity.BOTTOM))
 
         saveOrb = OrbButton(
-            this, R.drawable.ic_save, Ui.CYAN, Ui.INDIGO,
-            filled = true, sizeDp = 112f, orbDp = 68f,
+            this, R.drawable.ic_save, Ui.accent, Ui.accent,
+            filled = true, sizeDp = 112f, orbDp = 68f, iconTint = Ui.onColor(Ui.accent),
         ).apply {
             contentDescription = "Save"
             tooltipText = "Save"
             setOnClickListener { onSave() }
         }
         restartOrb = OrbButton(
-            this, R.drawable.ic_restart, Ui.VIOLET, Ui.PINK,
-            filled = true, sizeDp = 112f, orbDp = 68f, breathing = true,
+            this, R.drawable.ic_restart, Ui.FG, Ui.FG,
+            filled = true, sizeDp = 112f, orbDp = 68f, iconTint = Ui.BG, breathing = true,
         ).apply {
             contentDescription = "Save and restart System UI"
             tooltipText = "Save and restart System UI"
@@ -264,12 +218,11 @@ class SettingsActivity : Activity() {
 
         pill = TextView(this).apply {
             textSize = 13f
-            setTextColor(Color.WHITE)
+            setTextColor(Ui.BG)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 cornerRadius = dp(22f)
-                setColor(Ui.alpha(0xFF14162B.toInt(), 0xF2))
-                setStroke(dp(1f).toInt().coerceAtLeast(1), Ui.alpha(Color.WHITE, 0x33))
+                setColor(Ui.alpha(Ui.FG, 0xF2))
             }
             setPadding(dp(18f).toInt(), dp(10f).toInt(), dp(18f).toInt(), dp(10f).toInt())
             alpha = 0f
@@ -289,6 +242,7 @@ class SettingsActivity : Activity() {
         }
 
         setContentView(root)
+        Ui.styleWindow(this)
 
         // entrance animation
         val decel = DecelerateInterpolator(1.8f)
@@ -313,24 +267,16 @@ class SettingsActivity : Activity() {
     }
 
     private fun buildHeader(): View {
-        val title = text("QS DPI", 34f, Color.WHITE, 800)
-        title.post {
-            title.paint.shader = LinearGradient(
-                0f, 0f, title.paint.measureText("QS DPI"), 0f,
-                Ui.RAMP, null, Shader.TileMode.CLAMP,
-            )
-            title.invalidate()
-        }
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(title)
-            addView(text("Control center density", 13f, Ui.alpha(Color.WHITE, 0x99)))
+            addView(text("QS DPI", 34f, Ui.FG, 800))
+            addView(text("Control center density", 13f, Ui.alpha(Ui.FG, 0x99)))
         }
 
         val dot = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (moduleActive) Ui.GREEN else Ui.RED)
+                setColor(if (moduleActive) Ui.accent else Ui.GRAY)
             }
         }
         dotPulse = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f).apply {
@@ -340,7 +286,7 @@ class SettingsActivity : Activity() {
         }
         val statusText = text(
             if (moduleActive) "Module active" else "Not active",
-            12f, Ui.alpha(Color.WHITE, 0xDC), 500,
+            12f, Ui.alpha(Ui.FG, 0xDC), 500,
         )
         val status = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -351,57 +297,24 @@ class SettingsActivity : Activity() {
             addView(statusText, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(8f).toInt() })
         }
 
+        val gear = ImageView(this).apply {
+            setImageResource(R.drawable.ic_settings)
+            imageTintList = ColorStateList.valueOf(Ui.FG)
+            background = glass(20f)
+            val pad = dp(8f).toInt()
+            setPadding(pad, pad, pad, pad)
+            contentDescription = "Settings"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { startActivity(Intent(this@SettingsActivity, PreferencesActivity::class.java)) }
+        }
+
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
             addView(status)
-        }
-    }
-
-    private fun buildAdvanced(transitionRoot: ViewGroup): View {
-        targetInput = EditText(this).apply {
-            setText(prefs.getString(Prefs.KEY_TARGET, Prefs.DEFAULT_TARGET))
-            hint = Prefs.DEFAULT_TARGET
-            setSingleLine()
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            setHintTextColor(Ui.alpha(Color.WHITE, 0x70))
-            background = glass(14f)
-            setPadding(dp(14f).toInt(), dp(12f).toInt(), dp(14f).toInt(), dp(12f).toInt())
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-        }
-        debugSwitch = styledSwitch().apply { isChecked = prefs.getBoolean(Prefs.KEY_DEBUG, false) }
-        val debugDesc = text("Writes QsDpi lines to the LSPosed log", 12f, Ui.alpha(Color.WHITE, 0x99))
-
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            addView(text("Target package", 12f, Ui.alpha(Color.WHITE, 0xB0), 500))
-            addView(targetInput, gap(6f))
-            addView(settingRow("Verbose logging", debugDesc, debugSwitch), gap(14f))
-        }
-        val chevron = text("›", 24f, Ui.alpha(Color.WHITE, 0xB0)).apply { rotation = 90f }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            setPadding(0, dp(12f).toInt(), 0, dp(12f).toInt())
-            addView(text("Advanced", 15f, Color.WHITE, 600), LinearLayout.LayoutParams(0, WRAP, 1f))
-            addView(chevron)
-            setOnClickListener {
-                TransitionManager.beginDelayedTransition(transitionRoot)
-                val open = body.visibility != View.VISIBLE
-                body.visibility = if (open) View.VISIBLE else View.GONE
-                chevron.animate().rotation(if (open) 270f else 90f).setDuration(250).start()
-            }
-        }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = glass(24f)
-            setPadding(dp(18f).toInt(), dp(2f).toInt(), dp(18f).toInt(), dp(14f).toInt())
-            addView(header)
-            addView(body)
+            addView(gear, LinearLayout.LayoutParams(dp(40f).toInt(), dp(40f).toInt()).apply { leftMargin = dp(8f).toInt() })
         }
     }
 
@@ -430,8 +343,6 @@ class SettingsActivity : Activity() {
         return prefs.edit()
             .putInt(Prefs.KEY_DPI, dpi)
             .putInt(Prefs.KEY_LAST_DPI, slider.value)
-            .putString(Prefs.KEY_TARGET, targetInput.text.toString().trim().ifEmpty { Prefs.DEFAULT_TARGET })
-            .putBoolean(Prefs.KEY_DEBUG, debugSwitch.isChecked)
             .commit()
     }
 
@@ -474,6 +385,11 @@ class SettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        Ui.sync(this, prefs)
+        if (Ui.signature != themeSig) {
+            recreate()
+            return
+        }
         dotPulse?.start()
     }
 
