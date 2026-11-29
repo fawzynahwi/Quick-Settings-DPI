@@ -28,15 +28,16 @@ Big animated DPI dial, 400-600 slider (with a marker for your system DPI), +/- f
 and two round buttons: **Save** and **Save + restart System UI** (root). "Advanced" has the target package and verbose logging.
 
 ## How it works
-Two layers keep the plugin at your DPI:
-1. The plugin's Context is wrapped in a density-only configuration override when SystemUI creates it.
-2. `ResourcesImpl.updateConfiguration` is hooked: whenever Android applies a configuration (dark mode, theme, rotation...)
-   to Resources that load the plugin APK, the density is forced back to your value.
+The control center plugin (`miui.systemui.plugin`) ships Xiaomi's AutoDensity (`miui.systemui.autodensity` + `miuix.autodensity`).
+It recomputes the density the UI is drawn with from the real system configuration whenever something changes
+(dark mode, display change...) and applies it to the plugin's resources in place, which undid earlier versions of this module.
 
-Original description:
-SystemUI creates the plugin's Context through `ContextImpl.createApplicationContext()` (or
-`createPackageContextAsUser()`). The module wraps the result of that call for `miui.systemui.plugin` in
-`createConfigurationContext(Configuration().apply { densityDpi = X })`. Only the density is overridden, everything else keeps tracking the real configuration.
+1. When SystemUI creates the plugin's Context it is wrapped in a density-only configuration override (what AutoDensity reads at startup).
+2. `miuix.autodensity.DisplayDensityConfig.updateTargetConfig(int dpi, double scale)` is hooked (found through the plugin's class loader):
+   the density it is about to use is replaced by the DPI chosen in the app.
+3. `createConfigurationContext()` on plugin contexts keeps the density too.
+
+Look for `[QsDpi] plugin auto-density hook installed` and `[QsDpi] auto-density target 528 -> 510` in the LSPosed log.
 
 ## Known limits
 - Everything that the plugin builds from its own Context is affected, not strictly the QS tiles.

@@ -1,32 +1,24 @@
 package com.example.qsdpi
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
-import android.content.res.Resources
 import android.os.SystemClock
-import android.util.DisplayMetrics
-import android.view.LayoutInflater
-import android.view.ViewGroup
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XSharedPreferences
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import java.io.File
 import java.util.Collections
 import java.util.WeakHashMap
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "QsDpi"
-private const val BUILD = "build 4 (diagnostics)"
+private const val BUILD = "build 4"
 
-/** Events more than this long after SystemUI started (= your dark mode toggle) are always logged. */
-private const val QUIET_START_MS = 25_000L
-private val startedAt = SystemClock.elapsedRealtime()
-private fun late(): Boolean = SystemClock.elapsedRealtime() - startedAt > QUIET_START_MS
+/** Xiaomi's AutoDensity: decides the density the plugin UI is drawn with. */
+private const val PLUGIN_DENSITY_CLASS = "miuix.autodensity.DisplayDensityConfig"
+private const val PLUGIN_DENSITY_METHOD = "updateTargetConfig"
 
 private fun log(msg: String) = XposedBridge.log("[$TAG] $msg")
 private fun log(msg: String, t: Throwable) = XposedBridge.log("[$TAG] $msg\n${t.stackTraceToString()}")
@@ -38,24 +30,22 @@ private fun callers(): String =
         .filterNot { n ->
             n.startsWith("com.example.qsdpi") || n.startsWith("de.robv") || n.startsWith("org.lsposed") ||
                 n.startsWith("org.matrix") || n.startsWith("LSP") || n.startsWith("java.lang.reflect") ||
-                n.startsWith("android.app.ContextImpl") || n.startsWith("android.content.ContextWrapper") ||
-                n.startsWith("android.view.LayoutInflater")
+                n.startsWith("android.app.ContextImpl") || n.startsWith("android.content.ContextWrapper")
         }
-        .take(10)
+        .take(8)
         .joinToString(" < ")
 
 /**
  * HyperOS keeps the control center (quick settings) in a separate plugin APK that SystemUI
- * loads into its own process. Layers that keep that plugin at your DPI:
+ * loads into its own process. That plugin ships Xiaomi's AutoDensity, which re-computes the
+ * density it draws with from the REAL system configuration every time something changes
+ * (dark mode, display change, ...) and applies it to the plugin's resources in place.
+ * That is what silently undid the override, so this module works on two levels:
  *
- * 1. When SystemUI creates the plugin's Context, it is wrapped in a configuration override
- *    that only changes densityDpi.
- * 2. Contexts derived from it with createConfigurationContext() get the density injected as well.
- * 3. Every time Android (re)applies a configuration to Resources that belong to the plugin APK,
- *    the density is forced back to your value.
- *
- * Build 4 additionally logs (automatically, ~25 s after SystemUI start) what the plugin does
- * after a dark mode switch, including the density of the context its layouts are inflated with.
+ * 1. The plugin's Context is wrapped in a density-only configuration override when it is
+ *    created (this is what AutoDensity reads when it starts up).
+ * 2. AutoDensity's "target density" step is hooked, so whenever it decides on a density it
+ *    ends up with yours.
  */
 class MainHook : IXposedHookLoadPackage {
 
@@ -73,24 +63,19 @@ class MainHook : IXposedHookLoadPackage {
             log("failed to install context hooks", t)
         }
 
-        try {
-            val resourcesImpl = XposedHelpers.findClass("android.content.res.ResourcesImpl", lpparam.classLoader)
-            val hooks = XposedBridge.hookAllMethods(resourcesImpl, "updateConfiguration", ResourcesImplHook)
-            if (hooks.isEmpty()) log("ResourcesImpl.updateConfiguration not found") else log("resources hook installed")
-        } catch (t: Throwable) {
-            log("failed to install resources hook", t)
+        // Find the plugin's class loader when it is created, then hook AutoDensity inside it.
+        for (name in listOf(
+            "dalvik.system.PathClassLoader",
+            "dalvik.system.DexClassLoader",
+            "dalvik.system.DelegateLastClassLoader",
+        )) {
+            try {
+                XposedBridge.hookAllConstructors(XposedHelpers.findClass(name, lpparam.classLoader), LoaderHook)
+            } catch (t: Throwable) {
+                log("class loader hook for $name unavailable", t)
+            }
         }
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                LayoutInflater::class.java, "inflate",
-                Int::class.javaPrimitiveType, ViewGroup::class.java, Boolean::class.javaPrimitiveType,
-                InflateHook,
-            )
-            log("inflate probe installed")
-        } catch (t: Throwable) {
-            log("failed to install inflate probe", t)
-        }
+        log("class loader hooks installed")
     }
 
     private companion object {
@@ -136,102 +121,99 @@ internal object Settings {
     }
 }
 
-/** Knows which Resources belong to the plugin APK. */
-internal object PluginPaths {
-    private val paths: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-    private val known: MutableMap<Any, Boolean> = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
-    @Volatile private var announced = false
+/** Hooks AutoDensity inside the plugin's class loader (retries if the class isn't loadable yet). */
+internal object PluginHooks {
+    private const val MAX_ATTEMPTS = 8
 
-    fun isEmpty(): Boolean = paths.isEmpty() && known.isEmpty()
+    // loader -> attempts so far, or -1 once hooked
+    private val state: MutableMap<ClassLoader, Int> = Collections.synchronizedMap(WeakHashMap<ClassLoader, Int>())
 
-    private fun add(p: String?) {
-        if (p.isNullOrEmpty()) return
-        paths.add(p)
+    fun offer(loader: ClassLoader) {
+        if (state.containsKey(loader)) return
+        state[loader] = 0
+        tryInstall(loader)
+    }
+
+    fun retryPending() {
+        val pending = synchronized(state) { state.filter { it.value in 0 until MAX_ATTEMPTS }.keys.toList() }
+        for (loader in pending) tryInstall(loader)
+    }
+
+    private fun tryInstall(loader: ClassLoader) {
+        val n = state[loader] ?: return
+        if (n < 0 || n >= MAX_ATTEMPTS) return
+        state[loader] = n + 1
         try {
-            paths.add(File(p).canonicalPath)
-        } catch (t: Throwable) {
-            // ignore
-        }
-    }
-
-    fun remember(info: ApplicationInfo?) {
-        if (info == null) return
-        add(info.sourceDir)
-        add(info.publicSourceDir)
-        info.splitSourceDirs?.forEach { add(it) }
-        if (!announced) {
-            announced = true
-            log("plugin apk paths: $paths")
-        }
-    }
-
-    /** Remember the exact ResourcesImpl behind a Resources object we wrapped ourselves. */
-    fun markImpl(resources: Resources?) {
-        if (resources == null) return
-        try {
-            val impl = XposedHelpers.getObjectField(resources, "mResourcesImpl") ?: return
-            known[impl] = true
-        } catch (t: Throwable) {
-            // ignore
-        }
-    }
-
-    fun assetPaths(impl: Any?): List<String> {
-        if (impl == null) return emptyList()
-        return try {
-            val assets = XposedHelpers.getObjectField(impl, "mAssets") ?: return emptyList()
-            val apks = XposedHelpers.callMethod(assets, "getApkAssets") as? Array<*> ?: return emptyList()
-            apks.mapNotNull { apk ->
-                if (apk == null) null else XposedHelpers.callMethod(apk, "getAssetPath") as? String
+            val cls = XposedHelpers.findClass(PLUGIN_DENSITY_CLASS, loader)
+            val hooks = XposedBridge.hookAllMethods(cls, PLUGIN_DENSITY_METHOD, TargetConfigHook)
+            if (hooks.isEmpty()) {
+                if (n + 1 >= MAX_ATTEMPTS) log("$PLUGIN_DENSITY_CLASS.$PLUGIN_DENSITY_METHOD not found")
+                return
             }
+            state[loader] = -1
+            log("plugin auto-density hook installed (${hooks.size} method)")
         } catch (t: Throwable) {
-            emptyList()
+            if (n + 1 >= MAX_ATTEMPTS) log("plugin auto-density hook failed", t)
         }
     }
+}
 
-    /** True if this ResourcesImpl loads the plugin APK. */
-    fun matches(impl: Any?): Boolean {
-        if (impl == null) return false
-        if (known.containsKey(impl)) return true
-        return assetPaths(impl).any { it in paths }
+/** Watches class loader creation and picks out the plugin's loader. */
+private object LoaderHook : XC_MethodHook() {
+    override fun afterHookedMethod(param: MethodHookParam) {
+        val loader = param.thisObject as? ClassLoader ?: return
+        val dexPath = param.args.getOrNull(0) as? String ?: return
+        if (!dexPath.contains("SystemUIPlugin", ignoreCase = true)) return
+        PluginHooks.offer(loader)
+    }
+}
+
+/**
+ * DisplayDensityConfig.updateTargetConfig(int densityDpi, double scale) sets the density the
+ * plugin's UI is drawn with. Swap the int for the DPI chosen in the app.
+ */
+private object TargetConfigHook : XC_MethodHook() {
+    private val logged = AtomicInteger(0)
+
+    override fun beforeHookedMethod(param: MethodHookParam) {
+        val s = Settings.get()
+        if (s.dpi !in Prefs.MIN_DPI..Prefs.MAX_DPI) return
+        val idx = param.args.indexOfFirst { it is Int }
+        if (idx < 0) return
+        val old = param.args[idx] as Int
+        if (old == s.dpi) return
+        param.args[idx] = s.dpi
+        if (logged.getAndIncrement() < (if (s.debug) 60 else 12)) {
+            log("auto-density target $old -> ${s.dpi}")
+        }
     }
 }
 
 private object ContextHook : XC_MethodHook() {
     private val seen: MutableSet<String> = Collections.synchronizedSet(HashSet())
-    private val earlyLogged = AtomicInteger(0)
-    private val lateLogged = AtomicInteger(0)
-
-    override fun beforeHookedMethod(param: MethodHookParam) {
-        // Register the plugin's APK path before its resources get created.
-        val info = param.args.getOrNull(0) as? ApplicationInfo ?: return
-        if (info.packageName == Settings.get().target) PluginPaths.remember(info)
-    }
+    private val created = AtomicInteger(0)
 
     override fun afterHookedMethod(param: MethodHookParam) {
         val base = param.result as? Context ?: return
         val pkg = when (val first = param.args.getOrNull(0)) {
-            is ApplicationInfo -> first.packageName
+            is android.content.pm.ApplicationInfo -> first.packageName
             is String -> first
             else -> return
         }
 
         val s = Settings.get()
-        if (pkg == s.target) {
-            val isLate = late()
-            val ok = if (isLate) lateLogged.getAndIncrement() < 60 else s.debug && earlyLogged.getAndIncrement() < 20
-            if (ok) log("${if (isLate) "LATE " else ""}${param.method.name}($pkg) via ${callers()}")
-        } else if (s.debug && seen.add("${param.method.name}:$pkg")) {
-            log("${param.method.name}($pkg)")
+        if (s.debug) {
+            if (pkg == s.target) {
+                if (created.getAndIncrement() < 60) log("${param.method.name}($pkg) via ${callers()}")
+            } else if (seen.add("${param.method.name}:$pkg")) {
+                log("${param.method.name}($pkg)")
+            }
         }
         if (pkg != s.target) return
 
-        PluginPaths.remember(base.applicationInfo)
+        PluginHooks.retryPending()
         if (s.dpi !in Prefs.MIN_DPI..Prefs.MAX_DPI) return
-
-        val wrapped = withDensity(base, pkg, s.dpi)
-        if (wrapped !== base) PluginPaths.markImpl(wrapped.resources)
-        param.result = wrapped
+        param.result = withDensity(base, pkg, s.dpi)
     }
 }
 
@@ -240,8 +222,7 @@ private object ContextHook : XC_MethodHook() {
  * silently drop the density override of the context it is called on. Inject the density again.
  */
 private object ConfigContextHook : XC_MethodHook() {
-    private val earlyLogged = AtomicInteger(0)
-    private val lateLogged = AtomicInteger(0)
+    private val logged = AtomicInteger(0)
 
     override fun beforeHookedMethod(param: MethodHookParam) {
         val ctx = param.thisObject as? Context ?: return
@@ -251,89 +232,11 @@ private object ConfigContextHook : XC_MethodHook() {
         val cfg = param.args.getOrNull(0) as? Configuration ?: return
 
         val needsFix = cfg.densityDpi != s.dpi
-        val isLate = late()
-        val ok = if (isLate) lateLogged.getAndIncrement() < 60 else s.debug && earlyLogged.getAndIncrement() < 20
-        if (ok) {
-            log("${if (isLate) "LATE " else ""}createConfigurationContext on ${ctx.packageName}: " +
-                "density ${cfg.densityDpi}" + (if (needsFix) " -> ${s.dpi}" else " (ok)") + " via ${callers()}")
+        if (s.debug && logged.getAndIncrement() < 60) {
+            log("createConfigurationContext on ${ctx.packageName}: density ${cfg.densityDpi}" +
+                (if (needsFix) " -> ${s.dpi}" else " (ok)") + " via ${callers()}")
         }
         if (needsFix) param.args[0] = Configuration(cfg).apply { densityDpi = s.dpi }
-    }
-}
-
-/** Forces the chosen density whenever a configuration is applied to the plugin's resources. */
-private object ResourcesImplHook : XC_MethodHook() {
-    private val busy = ThreadLocal<Boolean>()
-    private val kept = AtomicInteger(0)
-    private val earlyLogged = AtomicInteger(0)
-    private val lateLogged = AtomicInteger(0)
-
-    override fun beforeHookedMethod(param: MethodHookParam) {
-        if (PluginPaths.isEmpty() || busy.get() == true) return
-        busy.set(true)
-        try {
-            val idx = param.args.indexOfFirst { it is Configuration }
-            if (idx < 0) return
-            val cfg = param.args[idx] as Configuration
-
-            val s = Settings.get()
-            if (s.dpi !in Prefs.MIN_DPI..Prefs.MAX_DPI) return
-
-            val matched = PluginPaths.matches(param.thisObject)
-            if (!matched) return
-            param.setObjectExtra("qsdpi", true)
-
-            val isLate = late()
-            val ok = if (isLate) lateLogged.getAndIncrement() < 60 else s.debug && earlyLogged.getAndIncrement() < 20
-            if (ok) {
-                log("${if (isLate) "LATE " else ""}ResourcesImpl.updateConfiguration on plugin: " +
-                    "density=${cfg.densityDpi} night=${cfg.uiMode and Configuration.UI_MODE_NIGHT_MASK} via ${callers()}")
-            }
-
-            if (cfg.densityDpi == s.dpi) return
-            param.args[idx] = Configuration(cfg).apply { densityDpi = s.dpi }
-            if (kept.getAndIncrement() < 10) {
-                log("kept ${s.dpi} dpi on plugin resources (config update carried ${cfg.densityDpi}) via ${callers()}")
-            }
-        } catch (t: Throwable) {
-            log("resources hook failed", t)
-        } finally {
-            busy.set(false)
-        }
-    }
-
-    override fun afterHookedMethod(param: MethodHookParam) {
-        if (param.getObjectExtra("qsdpi") != true || !late()) return
-        try {
-            val conf = XposedHelpers.getObjectField(param.thisObject, "mConfiguration") as? Configuration
-            val dm = XposedHelpers.getObjectField(param.thisObject, "mMetrics") as? DisplayMetrics
-            log("LATE   ...impl now: config density=${conf?.densityDpi} metrics density=${dm?.densityDpi}")
-        } catch (t: Throwable) {
-            // ignore
-        }
-    }
-}
-
-/** Shows which density the plugin's layouts are really inflated with (logged only after startup). */
-private object InflateHook : XC_MethodHook() {
-    private val logged = AtomicInteger(0)
-
-    override fun beforeHookedMethod(param: MethodHookParam) {
-        if (logged.get() >= 50) return
-        val s = Settings.get()
-        if (!s.debug && !late()) return
-        val inflater = param.thisObject as? LayoutInflater ?: return
-        val ctx = inflater.context ?: return
-        if (ctx.packageName != s.target) return
-        if (logged.getAndIncrement() >= 50) return
-        val res = ctx.resources
-        val name = try {
-            res.getResourceEntryName(param.args[0] as Int)
-        } catch (t: Throwable) {
-            "?"
-        }
-        log("${if (late()) "LATE " else ""}inflate $name: ctx density=${res.configuration.densityDpi} " +
-            "metrics=${res.displayMetrics.densityDpi} want=${s.dpi} ctx=${ctx.javaClass.simpleName} via ${callers()}")
     }
 }
 
